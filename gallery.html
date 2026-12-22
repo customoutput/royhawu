@@ -415,41 +415,136 @@ import * as THREE from 'three';
   const woodTex=woodTexture(), stoneTex=stoneTexture(), floorTex=floorTexture(), plasterTex=plasterTexture();
 
   const matFloor = new THREE.MeshStandardMaterial({ map:floorTex, roughness:.68, metalness:.04 });
-  const matCeil  = new THREE.MeshStandardMaterial({ map:woodTex, color:0x5a3f28, roughness:.85 });
+  const matCeil  = new THREE.MeshStandardMaterial({ map:woodTex, color:0x8a6a44, roughness:.8, emissive:0x2a1d0f, emissiveIntensity:.35 });
   const matStone = new THREE.MeshStandardMaterial({ map:stoneTex, roughness:.96 });
   const matWall  = new THREE.MeshStandardMaterial({ map:plasterTex, color:0xf2ebdc, roughness:.95 });
   const matBeam  = new THREE.MeshStandardMaterial({ map:woodTex, roughness:.7 });
   const matFrame = new THREE.MeshStandardMaterial({ map:woodTex, color:0xb07a44, roughness:.5, metalness:.15 });
 
-  /* ---------- Ocean (seen through windows) ---------- */
-  function makeOcean(){
+  /* ---------- Tropical beach environment (seen through the window wall) ---------- */
+  const beachAnim = {}; // holds things the render loop animates
+  function makeBeach(){
     const grp=new THREE.Group();
-    // sky
-    const skyGeo=new THREE.SphereGeometry(60,24,16);
-    const skyCanvas=document.createElement('canvas'); skyCanvas.width=16;skyCanvas.height=256;
-    const sx=skyCanvas.getContext('2d'); const sg=sx.createLinearGradient(0,0,0,256);
-    sg.addColorStop(0,'#acdcf0'); sg.addColorStop(.55,'#d8eef5'); sg.addColorStop(1,'#f3e4c8');
-    sx.fillStyle=sg; sx.fillRect(0,0,16,256);
-    const skyTex=new THREE.CanvasTexture(skyCanvas);
-    const sky=new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({map:skyTex,side:THREE.BackSide}));
-    grp.add(sky);
-    // sea plane
-    const seaC=document.createElement('canvas'); seaC.width=256;seaC.height=256;
-    const cx=seaC.getContext('2d'); const cg=cx.createLinearGradient(0,0,0,256);
-    cg.addColorStop(0,'#2e7c9c'); cg.addColorStop(1,'#5fb4c9'); cx.fillStyle=cg; cx.fillRect(0,0,256,256);
-    for(let i=0;i<400;i++){ cx.strokeStyle='rgba(255,255,255,.18)'; cx.beginPath();
-      const y=Math.random()*256; cx.moveTo(Math.random()*256,y); cx.lineTo(Math.random()*256+20,y); cx.stroke(); }
-    const seaTex=new THREE.CanvasTexture(seaC); seaTex.wrapS=seaTex.wrapT=THREE.RepeatWrapping; seaTex.repeat.set(12,12);
-    const sea=new THREE.Mesh(new THREE.PlaneGeometry(120,120),
-      new THREE.MeshStandardMaterial({map:seaTex, roughness:.4, metalness:.2}));
-    sea.rotation.x=-Math.PI/2; sea.position.y=-2.2; grp.add(sea);
-    // a little headland
-    const hill=new THREE.Mesh(new THREE.SphereGeometry(6,16,12,0,Math.PI*2,0,Math.PI/2),
-      new THREE.MeshStandardMaterial({color:0x4e6b45, roughness:1}));
-    hill.position.set(-16,-2.2,-20); hill.scale.set(1.6,.5,1); grp.add(hill);
+
+    // --- Sky: full equirectangular gradient as the scene background (no dark poles) ---
+    const skyC=mkCanvas(1024,512); const sx=skyC.getContext('2d');
+    const sg=sx.createLinearGradient(0,0,0,512);
+    sg.addColorStop(0,'#2f7fb8'); sg.addColorStop(.42,'#7cb8dd'); sg.addColorStop(.62,'#bfe2ef'); sg.addColorStop(.72,'#e8f4f6'); sg.addColorStop(1,'#fcf2da');
+    sx.fillStyle=sg; sx.fillRect(0,0,1024,512);
+    // soft clouds near the horizon band
+    for(let i=0;i<26;i++){ const cxp=Math.random()*1024, cyp=120+Math.random()*150, w=70+Math.random()*170, h=16+Math.random()*30;
+      const cg2=sx.createRadialGradient(cxp,cyp,2,cxp,cyp,w);
+      cg2.addColorStop(0,'rgba(255,255,255,.8)'); cg2.addColorStop(1,'rgba(255,255,255,0)');
+      sx.fillStyle=cg2; sx.beginPath(); sx.ellipse(cxp,cyp,w,h,0,0,Math.PI*2); sx.fill(); }
+    const skyTex=new THREE.CanvasTexture(skyC);
+    skyTex.mapping=THREE.EquirectangularReflectionMapping; skyTex.colorSpace=THREE.SRGBColorSpace;
+    scene.background=skyTex;
+
+    // --- Distant headland / green cliffs (low hills on the far horizon) ---
+    const cliffMat=new THREE.MeshStandardMaterial({color:0x6a8a54, roughness:1, emissive:0x2a3a20, emissiveIntensity:.5, side:THREE.DoubleSide, flatShading:true});
+    const rockMat =new THREE.MeshStandardMaterial({color:0x9a8a70, roughness:1, emissive:0x3a3020, emissiveIntensity:.5, side:THREE.DoubleSide, flatShading:true});
+    function cliff(x,z,s,h,m){
+      const c=new THREE.Mesh(new THREE.SphereGeometry(s,16,10,0,Math.PI*2,0,Math.PI*0.5), m||cliffMat);
+      c.position.set(x,-2.6,z); c.scale.set(1.6,h,1.0); return c;
+    }
+    // low, far hills across the back horizon (small vertical scale so none loom)
+    grp.add(cliff(-50,-95,14,.28)); grp.add(cliff(-20,-105,18,.24)); grp.add(cliff(55,-98,16,.26));
+    // a rocky green point, mid-distance left, echoing the Uluwatu cliff
+    const point=cliff(-40,-48,10,.35,rockMat); grp.add(point);
+    const pointGreen=cliff(-41,-47,7,.4); pointGreen.position.y=-1.1; grp.add(pointGreen);
+
+    // --- Deep sea (animated shimmering water) ---
+    const seaC=mkCanvas(1024,1024); const cx=seaC.getContext('2d');
+    function paintSea(off){
+      const cg=cx.createLinearGradient(0,0,0,1024);
+      cg.addColorStop(0,'#1a5d82'); cg.addColorStop(.5,'#2d87a6'); cg.addColorStop(1,'#49b2bf');
+      cx.fillStyle=cg; cx.fillRect(0,0,1024,1024);
+      cx.strokeStyle='rgba(255,255,255,.14)'; cx.lineWidth=2;
+      for(let i=0;i<260;i++){ const y=(i*7+off*40)%1024; cx.beginPath();
+        cx.moveTo((i*53)%1024, y); cx.lineTo((i*53)%1024+40, y+3); cx.stroke(); }
+    }
+    paintSea(0);
+    const seaTex=new THREE.CanvasTexture(seaC); seaTex.wrapS=seaTex.wrapT=THREE.RepeatWrapping; seaTex.repeat.set(8,8);
+    seaTex.colorSpace=THREE.SRGBColorSpace;
+    const sea=new THREE.Mesh(new THREE.PlaneGeometry(300,260,1,1),
+      new THREE.MeshStandardMaterial({map:seaTex, roughness:.28, metalness:.35}));
+    sea.rotation.x=-Math.PI/2; sea.position.set(60,-2.4,-30); grp.add(sea); // out past the +X glass wall
+    beachAnim.seaTex=seaTex;
+
+    // --- Breaking wave / foam shoreline (animated) ---
+    const foamC=mkCanvas(1024,256);
+    const foamTex=new THREE.CanvasTexture(foamC); foamTex.wrapS=THREE.RepeatWrapping; foamTex.repeat.set(4,1);
+    foamTex.colorSpace=THREE.SRGBColorSpace;
+    function paintFoam(t){
+      const fx=foamC.getContext('2d'); fx.clearRect(0,0,1024,256);
+      // translucent turquoise shallows
+      const g=fx.createLinearGradient(0,0,0,256);
+      g.addColorStop(0,'rgba(120,210,215,0)'); g.addColorStop(1,'rgba(150,225,220,.55)');
+      fx.fillStyle=g; fx.fillRect(0,0,1024,256);
+      // rolling foam lines
+      for(let b=0;b<3;b++){ const yBase=90+b*46 + Math.sin(t*1.3+b)*10;
+        fx.strokeStyle='rgba(255,255,255,'+(0.75-b*0.18)+')'; fx.lineWidth=14-b*3; fx.beginPath();
+        for(let xx=0;xx<=1024;xx+=16){ const yy=yBase+Math.sin(xx*0.025 + t*2 + b)*8; xx===0?fx.moveTo(xx,yy):fx.lineTo(xx,yy); }
+        fx.stroke(); }
+      // foam speckle near shore
+      for(let i=0;i<260;i++){ fx.fillStyle='rgba(255,255,255,'+(0.3+Math.random()*0.5)+')';
+        const yy=150+Math.random()*100; fx.beginPath(); fx.arc(Math.random()*1024,yy,1+Math.random()*2.5,0,Math.PI*2); fx.fill(); }
+      foamTex.needsUpdate=true;
+    }
+    paintFoam(0);
+    // breaking-wave band at the water's edge, running parallel to the glass wall (along Z)
+    const foam=new THREE.Mesh(new THREE.PlaneGeometry(120,16),
+      new THREE.MeshBasicMaterial({map:foamTex, transparent:true, depthWrite:false}));
+    foam.rotation.x=-Math.PI/2; foam.rotation.z=Math.PI/2; foam.position.set(30,-2.33,-30); grp.add(foam);
+    beachAnim.paintFoam=paintFoam; beachAnim.foam=foam;
+
+    // --- Sand beach ---
+    const sandC=mkCanvas(1024,1024); const sc=sandC.getContext('2d');
+    sc.fillStyle='#e7d3ad'; sc.fillRect(0,0,1024,1024);
+    const sImg=sc.getImageData(0,0,1024,1024), sd=sImg.data;
+    for(let i=0;i<sd.length;i+=4){ const n=(Math.random()-.5)*26; sd[i]+=n; sd[i+1]+=n*.95; sd[i+2]+=n*.8; }
+    sc.putImageData(sImg,0,0);
+    // gentle wet-sand darkening near the water line
+    const wg=sc.createLinearGradient(0,0,0,1024); wg.addColorStop(0,'rgba(150,120,80,.28)'); wg.addColorStop(.25,'rgba(150,120,80,0)');
+    sc.fillStyle=wg; sc.fillRect(0,0,1024,1024);
+    const sandTex=new THREE.CanvasTexture(sandC); sandTex.wrapS=sandTex.wrapT=THREE.RepeatWrapping; sandTex.repeat.set(6,6);
+    sandTex.colorSpace=THREE.SRGBColorSpace;
+    // sand beach between the house (+X wall ~4.5) and the water line (~x30)
+    const sand=new THREE.Mesh(new THREE.PlaneGeometry(52,150),
+      new THREE.MeshStandardMaterial({map:sandTex, roughness:.98}));
+    sand.rotation.x=-Math.PI/2; sand.position.set(16,-2.31,-10); sand.receiveShadow=true; grp.add(sand);
+
+    // --- Coconut palms along the beach ---
+    function beachPalm(x,z,s){
+      const g=new THREE.Group();
+      const trunkMat=new THREE.MeshStandardMaterial({color:0x7a5a38, roughness:1});
+      // curved trunk from stacked segments
+      let px=0,py=0,pz=0, lean=(Math.random()-.5)*0.5;
+      for(let i=0;i<7;i++){ const seg=new THREE.Mesh(new THREE.CylinderGeometry(.12-i*0.008,.15-i*0.008,.7,7), trunkMat);
+        px+=Math.sin(i*0.3)*0.12*lean*4; seg.position.set(px, i*0.66+0.33, pz); seg.rotation.z=lean*i*0.05; seg.castShadow=true; g.add(seg); }
+      const topY=7*0.66, topX=px;
+      // coconuts
+      for(let k=0;k<4;k++){ const nut=new THREE.Mesh(new THREE.SphereGeometry(.11,8,6),
+        new THREE.MeshStandardMaterial({color:0x5a4327,roughness:1}));
+        nut.position.set(topX+Math.cos(k)*0.2, topY-0.1, Math.sin(k)*0.2); g.add(nut); }
+      // fronds
+      const frondMat=new THREE.MeshStandardMaterial({color:0x3e7a3a, roughness:.9, side:THREE.DoubleSide});
+      for(let f=0;f<9;f++){ const fr=new THREE.Mesh(new THREE.PlaneGeometry(2.6,.5), frondMat);
+        fr.position.set(topX,topY,0); const ang=(f/9)*Math.PI*2;
+        fr.rotation.y=ang; fr.rotation.z=-0.5-Math.random()*0.25;
+        fr.geometry.translate(1.3,0,0); fr.castShadow=true; g.add(fr); }
+      g.position.set(x,-2.3,z); g.scale.setScalar(s); return g;
+    }
+    // palms on the sand, out past the +X glass wall, framing the ocean view
+    grp.add(beachPalm(9, -18, 1.15));
+    grp.add(beachPalm(13,  2, 1.3));
+    grp.add(beachPalm(8,  12, 1.0));
+    grp.add(beachPalm(18, -6, 1.1));
+    grp.add(beachPalm(11, 20, 1.2));
+
     return grp;
   }
-  scene.add(makeOcean());
+  scene.add(makeBeach());
 
   /* ---------- Build the house (a long hall of rooms) ---------- */
   const ROOM_W = 9, ROOM_D = 9, WALL_H = 5;
@@ -487,9 +582,9 @@ import * as THREE from 'three';
     const post=new THREE.Mesh(new THREE.BoxGeometry(.12,WALL_H,.12), matBeam);
     post.position.set(ROOM_W/2, WALL_H/2, ROOM_D/2 - i*(ROOM_D/2)); scene.add(post);
   }
-  // subtle glass tint plane on the right
+  // subtle glass tint plane on the right (simple transparent — renders reliably everywhere)
   const glass=new THREE.Mesh(new THREE.PlaneGeometry(totalD, WALL_H),
-    new THREE.MeshPhysicalMaterial({color:0xbfe0ea, transparent:true, opacity:.10, roughness:.05, metalness:0, transmission:.9}));
+    new THREE.MeshBasicMaterial({color:0xcdeaf2, transparent:true, opacity:.06, depthWrite:false, side:THREE.DoubleSide}));
   glass.rotation.y=-Math.PI/2; glass.position.set(ROOM_W/2, WALL_H/2, floor.position.z); scene.add(glass);
   // floor+ceiling rail on glass side
   const railTop=new THREE.Mesh(new THREE.BoxGeometry(.14,.14,totalD), matBeam);
@@ -499,24 +594,25 @@ import * as THREE from 'three';
   function buildExterior(){
     const grp=new THREE.Group();
     const frontZ = ROOM_D/2; // entrance end
-    // pitched Balinese roof: two sloped panels meeting at a ridge, only over the front bay
+    // pitched Balinese roof — kept in its own subgroup so it can hide once inside
+    const roofGrp=new THREE.Group(); roofGrp.name='roof';
     const roofMat=new THREE.MeshStandardMaterial({color:0x3f2c1d, roughness:1, side:THREE.DoubleSide});
     const roofLen=ROOM_D*0.9, slope=3.0, rise=2.2;
     const panelGeo=new THREE.PlaneGeometry(slope, roofLen);
     const left=new THREE.Mesh(panelGeo, roofMat);
     left.position.set(-ROOM_W*0.28, WALL_H+rise/2, frontZ-roofLen/2+0.5);
-    left.rotation.z=Math.PI/2.6; left.rotation.x=0; grp.add(left);
+    left.rotation.z=Math.PI/2.6; roofGrp.add(left);
     const right=new THREE.Mesh(panelGeo, roofMat);
     right.position.set(ROOM_W*0.28, WALL_H+rise/2, frontZ-roofLen/2+0.5);
-    right.rotation.z=-Math.PI/2.6; grp.add(right);
-    // ridge beam
+    right.rotation.z=-Math.PI/2.6; roofGrp.add(right);
     const ridgeBeam=new THREE.Mesh(new THREE.BoxGeometry(.2,.2,roofLen+0.4), matBeam);
-    ridgeBeam.position.set(0, WALL_H+rise, frontZ-roofLen/2+0.5); grp.add(ridgeBeam);
-    // front gable triangle to close the peak
+    ridgeBeam.position.set(0, WALL_H+rise, frontZ-roofLen/2+0.5); roofGrp.add(ridgeBeam);
     const gableShape=new THREE.Shape();
     gableShape.moveTo(-ROOM_W*0.5,0); gableShape.lineTo(ROOM_W*0.5,0); gableShape.lineTo(0,rise); gableShape.lineTo(-ROOM_W*0.5,0);
     const gable=new THREE.Mesh(new THREE.ShapeGeometry(gableShape), roofMat);
-    gable.position.set(0, WALL_H, frontZ+0.3); grp.add(gable);
+    gable.position.set(0, WALL_H, frontZ+0.3); roofGrp.add(gable);
+    grp.add(roofGrp);
+    grp.userData.roof=roofGrp;
     // front stone pillars framing the entrance glass
     const pillarMat=new THREE.MeshStandardMaterial({map:stoneTex, roughness:.95});
     [-ROOM_W/2, ROOM_W/2].forEach(px=>{
@@ -551,7 +647,8 @@ import * as THREE from 'three';
     deck.position.set(0,-.15, frontZ+2); grp.add(deck);
     return grp;
   }
-  scene.add(buildExterior());
+  const exterior = buildExterior();
+  scene.add(exterior);
 
   /* ---------- Carved Balinese frame (layered, dimensional) ---------- */
   const matMat = new THREE.MeshStandardMaterial({ color:0xf1ead9, roughness:.9 }); // cream mat board
@@ -776,6 +873,8 @@ import * as THREE from 'three';
     if(entered) return; entered=true;
     // camera glides from outside to just inside the entrance, angled toward the art
     targetYaw = -Math.PI/2 + 0.55; targetPitch = 0;
+    // hide the big exterior roof once inside so the ocean view is open sky
+    if(exterior.userData.roof) exterior.userData.roof.visible=false;
     landing.classList.add('hide');
     hud.classList.add('show');
     document.getElementById('pager').classList.add('show');
@@ -826,9 +925,18 @@ import * as THREE from 'three';
       Math.cos(pitch)*Math.sin(yaw)
     );
     camera.lookAt(camera.position.clone().add(dir));
+
+    // animate the sea shimmer + breaking waves
+    const t=clock.getElapsedTime();
+    if(beachAnim.seaTex){ beachAnim.seaTex.offset.y = (t*0.015)%1; beachAnim.seaTex.offset.x = Math.sin(t*0.1)*0.02; }
+    if(beachAnim.paintFoam && (frameCount%6===0)) beachAnim.paintFoam(t); // repaint foam periodically (perf-friendly)
+
     renderer.render(scene,camera);
+    frameCount++;
     if(!revealed) reveal();
   }
+  const clock=new THREE.Clock();
+  let frameCount=0;
   animate();
   // safety net in case something stalls
   setTimeout(reveal, 4000);
